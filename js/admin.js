@@ -554,7 +554,7 @@ async function boot() {
         setVerified(30);
         showApp();
         const hashPage = location.hash.replace("#", "").trim();
-        const allowedPages = new Set(["dashboard","ai-training","users","news","issues","feedback","quiz","box","events","stats","logs","security","stock-economy"]);
+        const allowedPages = new Set(["dashboard","ai-training","users","news","library","issues","feedback","quiz","box","events","stats","logs","security","stock-economy"]);
         render(allowedPages.has(hashPage) ? hashPage : "dashboard");
       } else {
         clearVerified();
@@ -656,6 +656,7 @@ function render(page) {
     "ai-training": aiTraining,
     users,
     news,
+    library: libraryBooks,
     issues,
     feedback,
     quiz,
@@ -682,7 +683,7 @@ window.addEventListener("popstate", () => {
     else render("dashboard");
     return;
   }
-  const allowed = new Set(["dashboard","ai-training","users","news","issues","feedback","quiz","box","events","stats","logs","security","stock-economy"]);
+  const allowed = new Set(["dashboard","ai-training","users","news","library","issues","feedback","quiz","box","events","stats","logs","security","stock-economy"]);
   render(allowed.has(route) ? route : "dashboard");
 });
 
