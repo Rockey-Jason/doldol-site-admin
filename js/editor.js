@@ -399,7 +399,7 @@ function renderIssueNavigation() {
 
 function bindIssueNavigation() {
   const navigate = async (number, createIfMissing = false) => {
-    if (state.editing && !confirm("저장하지 않은 변경 사항은 사라집니다. 다른 신문으로 이동할까요?")) return;
+    if (state.editing && !confirm("작성 중인 내용은 이 기기에 임시 저장되어 있어요. 다른 신문으로 이동할까요?")) return;
     try { await loadIssueNumber(number, createIfMissing); }
     catch (error) { console.error(error); toast(error.message || "신문을 불러오지 못했습니다.", false); }
   };
@@ -419,7 +419,7 @@ function bindIssueNavigation() {
   };
   const create = $("#createNextIssue");
   if (create) create.onclick = () => {
-    if (state.editing && !confirm("저장하지 않은 변경 사항은 사라집니다. 다음 호를 새로 만들까요?")) return;
+    if (state.editing && !confirm("작성 중인 내용은 이 기기에 임시 저장되어 있어요. 다음 호를 새로 만들까요?")) return;
     const number = getNextIssueNumber();
     loadIssueNumber(number, true).catch(error => toast(error.message || "새 신문을 만들지 못했습니다.", false));
   };
@@ -769,6 +769,356 @@ function renderView() {
 }
 
 
+
+/* =========================================================
+   신문 작성 편의 도구
+========================================================= */
+function getNewsDraftKey(number) {
+  const userId = state.user?.id || "admin";
+  return "dori-news-draft:v1:" + userId + ":" + Number(number || state.currentIssue || 0);
+}
+
+function readNewsForm() {
+  const selected = document.querySelector('input[name="answer"]:checked');
+  return {
+    news_number: Number($("#newsNumber")?.value || state.currentIssue),
+    rockey_news: $("#newsText")?.value || "",
+    question: $("#question")?.value || "",
+    question_type: $("#questionType")?.value || "multiple_choice",
+    choice1: $("#choice1")?.value || "",
+    choice2: $("#choice2")?.value || "",
+    choice3: $("#choice3")?.value || "",
+    choice4: $("#choice4")?.value || "",
+    choice5: $("#choice5")?.value || "",
+    answer: ($("#answerRaw")?.value || "").trim() || selected?.value || ""
+  };
+}
+
+function applyNewsForm(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  const fields = {
+    newsNumber: "news_number", newsText: "rockey_news",
+    question: "question", questionType: "question_type",
+    choice1: "choice1", choice2: "choice2", choice3: "choice3",
+    choice4: "choice4", choice5: "choice5", answerRaw: "answer"
+  };
+  Object.keys(fields).forEach(id => {
+    const el = $("#" + id);
+    if (el && snapshot[fields[id]] !== undefined) el.value = snapshot[fields[id]] ?? "";
+  });
+  document.querySelectorAll('input[name="answer"]').forEach(el => {
+    el.checked = String(snapshot.answer || "") === el.value;
+  });
+  toggleNewsQuizFields();
+  updateNewsStats();
+}
+
+function setNewsSaveState(message, tone) {
+  const el = $("#saveState");
+  if (!el) return;
+  el.textContent = message;
+  el.dataset.tone = tone || "neutral";
+}
+
+function updateNewsStats() {
+  const text = $("#newsText")?.value || "";
+  const chars = text.length;
+  const noSpaces = text.replace(/\s/g, "").length;
+  const lines = text ? text.split(/\r\n|\r|\n/).length : 0;
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  const paragraphs = text.trim() ? text.trim().split(/\n\s*\n/).length : 0;
+  const readMinutes = chars ? Math.max(1, Math.ceil(chars / 600)) : 0;
+  const set = (id, value) => { const el = $("#" + id); if (el) el.textContent = String(value); };
+  set("newsCharCount", chars.toLocaleString("ko-KR"));
+  set("newsNoSpaceCount", noSpaces.toLocaleString("ko-KR"));
+  set("newsLineCount", lines.toLocaleString("ko-KR"));
+  set("newsWordCount", words.toLocaleString("ko-KR"));
+  set("newsParagraphCount", paragraphs.toLocaleString("ko-KR"));
+  set("newsReadTime", readMinutes ? "약 " + readMinutes + "분" : "0분");
+  const progress = $("#newsWritingProgress");
+  if (progress) progress.style.width = Math.min(100, chars / 30) + "%";
+}
+
+let newsDraftTimer = null;
+function scheduleNewsDraftSave() {
+  clearTimeout(newsDraftTimer);
+  setNewsSaveState("● 자동 저장 준비 중…", "pending");
+  newsDraftTimer = setTimeout(() => {
+    try {
+      const draft = { version: 1, savedAt: new Date().toISOString(), data: readNewsForm() };
+      localStorage.setItem(getNewsDraftKey(state.row?.news_number), JSON.stringify(draft));
+      setNewsSaveState("● 이 기기에 임시 저장됨", "local");
+    } catch (error) {
+      console.warn("로컬 임시 저장 실패:", error);
+      setNewsSaveState("● 자동 저장을 사용할 수 없음", "error");
+    }
+  }, 500);
+}
+
+function inspectNewsDraft() {
+  const panel = $("#newsDraftRecovery");
+  if (!panel) return;
+  try {
+    const raw = localStorage.getItem(getNewsDraftKey(state.row?.news_number));
+    const draft = raw ? JSON.parse(raw) : null;
+    const current = state.row || {};
+    const body = draft?.data || {};
+    const differs = draft && [
+      "news_number","rockey_news","question","question_type",
+      "choice1","choice2","choice3","choice4","choice5","answer"
+    ].some(key => String(body[key] ?? "") !== String(current[key] ?? ""));
+    const recent = draft?.savedAt && Date.now() - new Date(draft.savedAt).getTime() < 30 * 24 * 60 * 60 * 1000;
+    if (differs && recent) {
+      panel.hidden = false;
+      const label = $("#newsDraftRecoveryText");
+      if (label) label.textContent = "이 기기에 " + new Date(draft.savedAt).toLocaleString("ko-KR") + " 임시 저장본이 있습니다.";
+    } else {
+      panel.hidden = true;
+    }
+  } catch (error) {
+    console.warn("임시 저장본 확인 실패:", error);
+    panel.hidden = true;
+  }
+}
+
+function recoverNewsDraft() {
+  try {
+    const raw = localStorage.getItem(getNewsDraftKey(state.row?.news_number));
+    const draft = raw ? JSON.parse(raw) : null;
+    if (!draft?.data) return toast("복구할 임시 저장본이 없습니다.", false);
+    applyNewsForm(draft.data);
+    $("#newsDraftRecovery").hidden = true;
+    scheduleNewsDraftSave();
+    toast("임시 저장본을 복구했습니다.");
+  } catch (error) {
+    console.error(error);
+    toast("임시 저장본을 복구하지 못했습니다.", false);
+  }
+}
+
+function discardNewsDraft() {
+  if (!confirm("이 회차의 브라우저 임시 저장본을 삭제할까요?")) return;
+  try { localStorage.removeItem(getNewsDraftKey(state.row?.news_number)); } catch (error) {}
+  $("#newsDraftRecovery").hidden = true;
+  toast("임시 저장본을 삭제했습니다.");
+}
+
+function insertNewsText(text) {
+  const textarea = $("#newsText");
+  if (!textarea) return;
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const before = textarea.value.slice(0, start);
+  const after = textarea.value.slice(end);
+  const prefix = before && !before.endsWith("\n") ? "\n\n" : "";
+  const suffix = after && !after.startsWith("\n") ? "\n\n" : "";
+  const insertion = prefix + text + suffix;
+  textarea.setRangeText(insertion, start, end, "end");
+  textarea.focus();
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function toggleNewsQuizFields() {
+  const type = $("#questionType")?.value || "multiple_choice";
+  const choices = $(".choices-grid");
+  const answer = $(".answer-picker");
+  const radios = answer?.querySelector("div");
+  if (choices) choices.hidden = type !== "multiple_choice";
+  if (radios) radios.hidden = type !== "multiple_choice";
+  if (answer) answer.querySelector("#answerRaw")?.setAttribute("placeholder",
+    type === "short_answer" ? "정답을 직접 입력하세요." : "정답이 숫자가 아닌 경우 직접 입력");
+  if (answer) answer.hidden = type === "survey";
+}
+
+function showNewsPreview() {
+  const modal = $("#newsPreviewModal");
+  const body = $("#newsPreviewBody");
+  if (!modal || !body) return;
+  const content = $("#newsText")?.value || "";
+  body.textContent = content || "신문 내용이 아직 없습니다.";
+  $("#newsPreviewHeading").textContent = "돌이신문 · 제" + ($("#newsNumber")?.value || state.currentIssue) + "호";
+  modal.hidden = false;
+  document.body.classList.add("news-preview-open");
+}
+
+function closeNewsPreview() {
+  const modal = $("#newsPreviewModal");
+  if (modal) modal.hidden = true;
+  document.body.classList.remove("news-preview-open");
+}
+
+function openNewsFind() {
+  const panel = $("#newsFindPanel");
+  if (!panel) return;
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) $("#newsFindText")?.focus();
+}
+
+function findNextNewsText() {
+  const textarea = $("#newsText");
+  const term = $("#newsFindText")?.value || "";
+  if (!textarea || !term) return toast("찾을 단어를 입력하세요.", false);
+  const haystack = textarea.value.toLocaleLowerCase();
+  const needle = term.toLocaleLowerCase();
+  let index = haystack.indexOf(needle, textarea.selectionEnd);
+  if (index < 0) index = haystack.indexOf(needle);
+  if (index < 0) return toast("검색 결과가 없습니다.", false);
+  textarea.focus();
+  textarea.setSelectionRange(index, index + term.length);
+}
+
+function replaceNewsText() {
+  const textarea = $("#newsText");
+  const term = $("#newsFindText")?.value || "";
+  if (!textarea || !term) return toast("찾을 단어를 입력하세요.", false);
+  const replacement = $("#newsReplaceText")?.value || "";
+  const count = textarea.value.split(term).length - 1;
+  if (!count) return toast("바꿀 내용을 찾지 못했습니다.", false);
+  textarea.value = textarea.value.split(term).join(replacement);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  toast(count + "곳을 바꿨습니다.");
+}
+
+async function copyNewsText() {
+  const text = $("#newsText")?.value || "";
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("신문 본문을 복사했습니다.");
+  } catch (error) {
+    const area = $("#newsText");
+    area?.select();
+    toast("본문을 선택했어요. Ctrl+C로 복사하세요.", false);
+  }
+}
+
+function downloadNewsText() {
+  const content = $("#newsText")?.value || "";
+  const number = $("#newsNumber")?.value || state.currentIssue || "draft";
+  const blob = new Blob(["\uFEFF", content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "돌이신문_제" + number + "호.txt";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  toast("신문 본문 파일을 만들었습니다.");
+}
+
+function importNewsText(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const textarea = $("#newsText");
+    if (!textarea) return;
+    const incoming = String(reader.result || "").replace(/^\uFEFF/, "");
+    if (textarea.value.trim() && !confirm("현재 본문을 파일 내용으로 바꿀까요?")) return;
+    textarea.value = incoming;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    toast("텍스트 파일을 불러왔습니다.");
+  };
+  reader.onerror = () => toast("파일을 읽지 못했습니다.", false);
+  reader.readAsText(file, "UTF-8");
+}
+
+function setupNewsEditor() {
+  const textarea = $("#newsText");
+  const form = $("#issueForm");
+  if (!textarea || !form) return;
+
+  inspectNewsDraft();
+  updateNewsStats();
+  toggleNewsQuizFields();
+
+  form.addEventListener("input", event => {
+    if (event.target?.id === "newsText") {
+      event.target.style.height = "auto";
+      event.target.style.height = Math.max(360, event.target.scrollHeight) + "px";
+      updateNewsStats();
+    }
+    scheduleNewsDraftSave();
+  });
+
+  $("#questionType").onchange = toggleNewsQuizFields;
+  $("#recoverNewsDraft").onclick = recoverNewsDraft;
+  $("#discardNewsDraft").onclick = discardNewsDraft;
+  $("#newsPreviewButton").onclick = showNewsPreview;
+  $("#closeNewsPreview").onclick = closeNewsPreview;
+  $("#newsPreviewModal").addEventListener("click", event => {
+    if (event.target.id === "newsPreviewModal") closeNewsPreview();
+  });
+  $("#newsFocusButton").onclick = () => {
+    document.body.classList.toggle("news-focus-mode");
+    const active = document.body.classList.contains("news-focus-mode");
+    $("#newsFocusButton").textContent = active ? "✕ 집중 모드 종료" : "⛶ 집중 모드";
+    if (active) textarea.focus();
+  };
+  $("#newsFindButton").onclick = openNewsFind;
+  $("#newsFindNext").onclick = findNextNewsText;
+  $("#newsReplaceButton").onclick = replaceNewsText;
+  $("#newsCopyButton").onclick = copyNewsText;
+  $("#newsDownloadButton").onclick = downloadNewsText;
+  $("#newsImportButton").onclick = () => $("#newsImportFile").click();
+  $("#newsImportFile").onchange = event => {
+    importNewsText(event.target.files?.[0]);
+    event.target.value = "";
+  };
+  $("#newsCleanButton").onclick = () => {
+    if (!confirm("줄 끝 공백을 지우고, 연속된 빈 줄을 정리할까요?")) return;
+    textarea.value = textarea.value.split(/\r\n|\r|\n/)
+      .map(line => line.trimEnd()).join("\n")
+      .replace(/\n{3,}/g, "\n\n").trim();
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    toast("본문 서식을 정리했습니다.");
+  };
+
+  document.querySelectorAll("[data-news-insert]").forEach(button => {
+    button.addEventListener("click", () => {
+      const kind = button.dataset.newsInsert;
+      const today = new Date().toLocaleDateString("ko-KR", {
+        timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric"
+      });
+      const snippets = {
+        date: "📅 " + today,
+        headline: "【주요 소식】\n",
+        site: "【돌이사이트 소식】\n",
+        update: "【업데이트 안내】\n",
+        schedule: "【이번 주 일정】\n",
+        notice: "【알림】\n",
+        separator: "────────────────────────\n",
+        bullet: "• "
+      };
+      insertNewsText(snippets[kind] || "");
+    });
+  });
+
+  document.addEventListener("keydown", event => {
+    const modifier = event.ctrlKey || event.metaKey;
+    if (modifier && event.key.toLowerCase() === "s" && $("#issueForm")) {
+      event.preventDefault();
+      form.requestSubmit();
+    } else if (modifier && event.key.toLowerCase() === "f" && $("#issueForm")) {
+      event.preventDefault();
+      openNewsFind();
+    } else if (modifier && event.shiftKey && event.key.toLowerCase() === "p" && $("#issueForm")) {
+      event.preventDefault();
+      showNewsPreview();
+    } else if (event.key === "Escape") {
+      closeNewsPreview();
+      if (document.body.classList.contains("news-focus-mode")) {
+        document.body.classList.remove("news-focus-mode");
+        $("#newsFocusButton").textContent = "⛶ 집중 모드";
+      }
+    } else if (event.key === "Tab" && event.target === textarea) {
+      event.preventDefault();
+      textarea.setRangeText("  ", textarea.selectionStart, textarea.selectionEnd, "end");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+}
+
+
 /* =========================================================
    편집 화면
 ========================================================= */
@@ -849,6 +1199,51 @@ function renderEditor() {
           </div>
 
 
+
+          <div class="news-writing-tools">
+            <div class="news-tools-row">
+              <button type="button" class="secondary" id="newsPreviewButton">👁 미리보기</button>
+              <button type="button" class="secondary" id="newsFocusButton">⛶ 집중 모드</button>
+              <button type="button" class="secondary" id="newsFindButton">⌕ 찾기 / 바꾸기</button>
+              <button type="button" class="secondary" id="newsCopyButton">⧉ 본문 복사</button>
+              <button type="button" class="secondary" id="newsImportButton">↑ TXT 불러오기</button>
+              <button type="button" class="secondary" id="newsDownloadButton">↓ TXT 내보내기</button>
+              <button type="button" class="secondary" id="newsCleanButton">✦ 본문 정리</button>
+              <input type="file" id="newsImportFile" accept=".txt,text/plain" hidden>
+            </div>
+            <div class="news-template-row">
+              <span>빠른 삽입</span>
+              <button type="button" data-news-insert="date">오늘 날짜</button>
+              <button type="button" data-news-insert="headline">주요 소식</button>
+              <button type="button" data-news-insert="site">돌이사이트 소식</button>
+              <button type="button" data-news-insert="update">업데이트 안내</button>
+              <button type="button" data-news-insert="schedule">이번 주 일정</button>
+              <button type="button" data-news-insert="notice">알림</button>
+              <button type="button" data-news-insert="separator">구분선</button>
+              <button type="button" data-news-insert="bullet">글머리표</button>
+            </div>
+            <div class="news-live-stats" aria-live="polite">
+              <span>공백 포함 <b id="newsCharCount">0</b>자</span>
+              <span>공백 제외 <b id="newsNoSpaceCount">0</b>자</span>
+              <span>줄 <b id="newsLineCount">0</b></span>
+              <span>단어 <b id="newsWordCount">0</b></span>
+              <span>문단 <b id="newsParagraphCount">0</b></span>
+              <span>예상 읽기 <b id="newsReadTime">0분</b></span>
+            </div>
+            <div class="news-writing-progress"><span id="newsWritingProgress"></span></div>
+            <div class="news-draft-recovery" id="newsDraftRecovery" hidden>
+              <div><b>↻ 복구 가능한 임시 저장본</b><small id="newsDraftRecoveryText"></small></div>
+              <div><button type="button" class="secondary" id="recoverNewsDraft">복구하기</button><button type="button" class="secondary" id="discardNewsDraft">삭제</button></div>
+            </div>
+            <div class="news-find-panel" id="newsFindPanel" hidden>
+              <input id="newsFindText" placeholder="찾을 단어">
+              <input id="newsReplaceText" placeholder="바꿀 단어">
+              <button type="button" class="secondary" id="newsFindNext">다음 찾기</button>
+              <button type="button" class="secondary" id="newsReplaceButton">모두 바꾸기</button>
+            </div>
+            <div class="news-shortcuts">단축키: Ctrl+S 저장 · Ctrl+F 찾기 · Ctrl+Shift+P 미리보기 · Tab 들여쓰기</div>
+          </div>
+
           <label>
 
             회차 번호
@@ -871,7 +1266,8 @@ function renderEditor() {
             <textarea
               id="newsText"
               rows="18"
-              placeholder="돌이신문 내용을 입력하세요."
+              spellcheck="true"
+              placeholder="돌이신문 내용을 입력하세요. 문단을 나누어 작성하면 읽기 편해요."
             >${esc(r.rockey_news)}</textarea>
 
           </label>
@@ -1003,6 +1399,15 @@ function renderEditor() {
       </div>
 
 
+
+      <div class="news-preview-modal" id="newsPreviewModal" hidden>
+        <section class="news-preview-window" role="dialog" aria-modal="true" aria-labelledby="newsPreviewHeading">
+          <header><div><small>READING PREVIEW</small><h2 id="newsPreviewHeading">돌이신문 미리보기</h2></div><button type="button" class="secondary" id="closeNewsPreview">닫기 ×</button></header>
+          <article id="newsPreviewBody"></article>
+          <footer>미리보기 · 실제 발행 내용은 저장 후 돌이사이트에서 확인할 수 있습니다.</footer>
+        </section>
+      </div>
+
       <div class="editor-actions sticky-actions">
 
         <button
@@ -1060,6 +1465,8 @@ function renderEditor() {
       });
 
   };
+
+  setupNewsEditor();
 
 }
 
@@ -1305,6 +1712,10 @@ async function saveIssue(e) {
 
     state.isNew = false;
     state.currentIssue = payload.news_number;
+    try {
+      localStorage.removeItem(getNewsDraftKey(oldNumber));
+      localStorage.removeItem(getNewsDraftKey(payload.news_number));
+    } catch (draftError) { console.warn("임시 저장본 정리 실패:", draftError); }
     state.issueRows = state.issueRows.filter(row => Number(row.news_number) !== oldNumber && Number(row.news_number) !== payload.news_number);
     state.issueRows.push({ ...payload, question_type: dbQuestionType });
     state.issueRows.sort((a,b) => Number(a.news_number) - Number(b.news_number));
