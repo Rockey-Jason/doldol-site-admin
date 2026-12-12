@@ -315,6 +315,7 @@ async function loadIssue() {
   if (isNew) {
     const next = Number(issueParam);
     state.isNew = true;
+    state.editing = true;
     state.currentIssue = Number.isInteger(next) && next > 0 ? next : getNextIssueNumber();
     state.row = createEmptyIssue(state.currentIssue);
     renderEditor();
@@ -449,6 +450,7 @@ function showNotice(msg, error = false) {
 
 function renderView() {
 
+  state.editing = false;
   const r = state.row;
 
   const ready = isQuizReady(r);
