@@ -21,6 +21,8 @@ const state = {
   user: null,
   profile: null,
   row: null,
+  issueRows: [],
+  currentIssue: null,
   editing: false,
   isNew: false
 };
@@ -276,6 +278,13 @@ async function boot() {
 
     state.profile = data;
 
+    const { data: issueRows, error: issueListError } = await sb
+      .from("rockey_news")
+      .select("news_number,rockey_news,question,question_type,choice1,choice2,choice3,choice4,choice5,answer")
+      .order("news_number", { ascending: true });
+    if (issueListError) throw issueListError;
+    state.issueRows = issueRows || [];
+
     $("#editorUser").textContent =
       data.name ||
       data.login_id ||
@@ -303,98 +312,116 @@ async function boot() {
 ========================================================= */
 
 async function loadIssue() {
-
-  /*
-    새 신문
-  */
   if (isNew) {
-
     const next = Number(issueParam);
-
     state.isNew = true;
-
-    state.row = {
-      news_number:
-        Number.isInteger(next) && next > 0
-          ? next
-          : 1,
-
-      rockey_news: "",
-      question: "",
-
-      /*
-        새 신문은 UI 값으로 초기화
-      */
-      question_type: "multiple_choice",
-
-      choice1: "",
-      choice2: "",
-      choice3: "",
-      choice4: "",
-      choice5: "",
-
-      answer: ""
-    };
-
+    state.currentIssue = Number.isInteger(next) && next > 0 ? next : getNextIssueNumber();
+    state.row = createEmptyIssue(state.currentIssue);
     renderEditor();
-
     return;
   }
 
-
-  /*
-    기존 신문
-  */
   if (!issueParam) {
-    showNotice(
-      "회차 번호가 없습니다.",
-      true
-    );
+    showNotice("회차 번호가 없습니다.", true);
+    return;
+  }
+  await loadIssueNumber(Number(issueParam), false);
+}
 
+function getNextIssueNumber() {
+  return Math.max(0, ...state.issueRows.map(row => Number(row.news_number) || 0)) + 1;
+}
+
+function createEmptyIssue(number) {
+  return {
+    news_number: number, rockey_news: "", question: "",
+    question_type: "multiple_choice",
+    choice1: "", choice2: "", choice3: "", choice4: "", choice5: "", answer: ""
+  };
+}
+
+async function loadIssueNumber(number, createIfMissing = false) {
+  const target = Number(number);
+  if (!Number.isInteger(target) || target < 1) {
+    toast("올바른 신문 회차를 선택하세요.", false);
     return;
   }
 
+  let row = state.issueRows.find(item => Number(item.news_number) === target);
+  if (!row) {
+    const { data, error } = await sb.from("rockey_news")
+      .select("news_number,rockey_news,question,question_type,choice1,choice2,choice3,choice4,choice5,answer")
+      .eq("news_number", target).maybeSingle();
+    if (error) throw error;
+    row = data;
+  }
 
-  const {
-    data,
-    error
-  } = await sb
-    .from("rockey_news")
-    .select(
-      "news_number,rockey_news,question,question_type,choice1,choice2,choice3,choice4,choice5,answer"
-    )
-    .eq("news_number", issueParam)
-    .maybeSingle();
+  state.currentIssue = target;
+  state.isNew = !row && createIfMissing;
+  state.editing = state.isNew;
+  state.row = row
+    ? { ...row, question_type: dbQuestionTypeToUi(row.question_type) }
+    : state.isNew
+      ? createEmptyIssue(target)
+      : null;
 
-
-  if (error) {
-    showNotice(error.message, true);
+  if (!state.row) {
+    showNotice(`제${esc(target)}호 데이터를 찾을 수 없습니다.`, true);
     return;
   }
 
+  history.replaceState(null, "", `./editor.html?${state.isNew ? "new=1&" : ""}issue=${encodeURIComponent(target)}`);
+  state.isNew ? renderEditor() : renderView();
+}
 
-  if (!data) {
-    showNotice(
-      `제${esc(issueParam)}호 데이터를 찾을 수 없습니다.`,
-      true
-    );
+function renderIssueNavigation() {
+  const current = Number(state.row?.news_number || state.currentIssue || 0);
+  const numbers = [...new Set(state.issueRows.map(row => Number(row.news_number)).filter(n => Number.isInteger(n) && n > 0))].sort((a,b) => a-b);
+  if (current && !numbers.includes(current) && state.isNew) numbers.push(current);
+  numbers.sort((a,b) => a-b);
+  const index = numbers.indexOf(current);
+  const previous = index > 0 ? numbers[index - 1] : null;
+  const next = index >= 0 && index < numbers.length - 1 ? numbers[index + 1] : null;
+  return `
+    <section class="issue-navigation" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 22px;padding:14px 16px;border:1px solid rgba(130,155,220,.2);border-radius:16px;background:rgba(15,28,62,.55)">
+      <strong style="color:#dce6ff;margin-right:auto">🗂 신문 회차 이동</strong>
+      <button type="button" class="secondary" id="previousIssue" ${previous ? "" : "disabled"}>← 이전 호</button>
+      <label style="display:flex;align-items:center;gap:8px;color:#b9c8e8;font-size:13px">원하는 호수
+        <select id="issuePicker" style="min-width:130px;padding:10px 12px;border-radius:10px;background:#101735;color:#fff;border:1px solid #34436e">
+          ${numbers.map(n => `<option value="${n}" ${n===current?"selected":""}>제${n}호</option>`).join("")}
+        </select>
+      </label>
+      <button type="button" class="secondary" id="nextIssue" ${next ? "" : "disabled"}>${next ? "다음 호 →" : "다음 호 없음"}</button>
+      <button type="button" class="primary" id="createNextIssue">＋ 다음 돌이신문 만들기</button>
+    </section>`;
+}
 
-    return;
-  }
-
-
-  /*
-    중요:
-    DB 값은 multiple / subjective
-    UI에서 사용할 값으로 변환
-  */
-  data.question_type =
-    dbQuestionTypeToUi(data.question_type);
-
-
-  state.row = data;
-
-  renderView();
+function bindIssueNavigation() {
+  const navigate = async (number, createIfMissing = false) => {
+    if (state.editing && !confirm("저장하지 않은 변경 사항은 사라집니다. 다른 신문으로 이동할까요?")) return;
+    try { await loadIssueNumber(number, createIfMissing); }
+    catch (error) { console.error(error); toast(error.message || "신문을 불러오지 못했습니다.", false); }
+  };
+  const picker = $("#issuePicker");
+  if (picker) picker.onchange = () => navigate(picker.value);
+  const previous = $("#previousIssue");
+  if (previous) previous.onclick = () => {
+    const nums = state.issueRows.map(x => Number(x.news_number)).sort((a,b)=>a-b);
+    const i = nums.indexOf(Number(state.row.news_number));
+    if (i > 0) navigate(nums[i-1]);
+  };
+  const next = $("#nextIssue");
+  if (next) next.onclick = () => {
+    const nums = state.issueRows.map(x => Number(x.news_number)).sort((a,b)=>a-b);
+    const i = nums.indexOf(Number(state.row.news_number));
+    if (i >= 0 && i < nums.length-1) navigate(nums[i+1]);
+  };
+  const create = $("#createNextIssue");
+  if (create) create.onclick = () => {
+    if (state.editing && !confirm("저장하지 않은 변경 사항은 사라집니다. 다음 호를 새로 만들까요?")) return;
+    const number = getNextIssueNumber();
+    loadIssueNumber(number, true).catch(error => toast(error.message || "새 신문을 만들지 못했습니다.", false));
+  };
 }
 
 
@@ -458,6 +485,8 @@ function renderView() {
 
 
   $("#issueView").innerHTML = `
+
+    ${renderIssueNavigation()}
 
     <section class="issue-hero">
 
@@ -724,6 +753,7 @@ function renderView() {
   `;
 
 
+  bindIssueNavigation();
   $("#backToList2").onclick = goList;
 
   $("#editIssue").onclick = () => {
@@ -755,6 +785,8 @@ function renderEditor() {
 
 
   $("#issueView").innerHTML = `
+
+    ${renderIssueNavigation()}
 
     <section class="edit-header">
 
@@ -992,6 +1024,8 @@ function renderEditor() {
     </form>
   `;
 
+
+  bindIssueNavigation();
 
   $("#cancelEdit").onclick = () =>
     state.isNew
@@ -1268,6 +1302,10 @@ async function saveIssue(e) {
 
 
     state.isNew = false;
+    state.currentIssue = payload.news_number;
+    state.issueRows = state.issueRows.filter(row => Number(row.news_number) !== oldNumber && Number(row.news_number) !== payload.news_number);
+    state.issueRows.push({ ...payload, question_type: dbQuestionType });
+    state.issueRows.sort((a,b) => Number(a.news_number) - Number(b.news_number));
 
 
     /*
