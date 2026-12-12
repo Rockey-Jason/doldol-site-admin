@@ -1495,7 +1495,6 @@ function renderEditor() {
 async function saveIssue(e) {
 
   e.preventDefault();
-  clearTimeout(newsDraftTimer);
 
 
   const btn = $("#saveIssue");
@@ -1664,6 +1663,11 @@ async function saveIssue(e) {
 
   try {
 
+    clearTimeout(newsDraftTimer);
+    const formControls = Array.from($("#issueForm").elements);
+    formControls.forEach(control => { control.disabled = true; });
+    setNewsSaveState("● 서버에 저장 중…", "pending");
+
     /*
       새 신문이면 null
       기존 신문이면 기존 회차 번호
@@ -1770,6 +1774,7 @@ async function saveIssue(e) {
   } catch (err) {
 
     console.error(err);
+    Array.from($("#issueForm")?.elements || []).forEach(control => { control.disabled = false; });
 
     toast(
       err.message ||
