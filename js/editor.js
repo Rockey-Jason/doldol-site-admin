@@ -399,7 +399,11 @@ function renderIssueNavigation() {
 
 function bindIssueNavigation() {
   const navigate = async (number, createIfMissing = false) => {
-    if (state.editing && !confirm("작성 중인 내용은 이 기기에 임시 저장되어 있어요. 다른 신문으로 이동할까요?")) return;
+    if (state.editing) {
+      if (!confirm("작성 중인 내용은 이 기기에 임시 저장되어 있어요. 다른 신문으로 이동할까요?")) return;
+      clearTimeout(newsDraftTimer);
+      persistNewsDraftNow();
+    }
     try { await loadIssueNumber(number, createIfMissing); }
     catch (error) { console.error(error); toast(error.message || "신문을 불러오지 못했습니다.", false); }
   };
@@ -419,7 +423,11 @@ function bindIssueNavigation() {
   };
   const create = $("#createNextIssue");
   if (create) create.onclick = () => {
-    if (state.editing && !confirm("작성 중인 내용은 이 기기에 임시 저장되어 있어요. 다음 호를 새로 만들까요?")) return;
+    if (state.editing) {
+      if (!confirm("작성 중인 내용은 이 기기에 임시 저장되어 있어요. 다음 호를 새로 만들까요?")) return;
+      clearTimeout(newsDraftTimer);
+      persistNewsDraftNow();
+    }
     const number = getNextIssueNumber();
     loadIssueNumber(number, true).catch(error => toast(error.message || "새 신문을 만들지 못했습니다.", false));
   };
@@ -840,18 +848,23 @@ function updateNewsStats() {
 }
 
 let newsDraftTimer = null;
+function persistNewsDraftNow() {
+  if (!$("#issueForm") || !$("#newsText")) return false;
+  try {
+    const draft = { version: 1, savedAt: new Date().toISOString(), data: readNewsForm() };
+    localStorage.setItem(getNewsDraftKey(state.row?.news_number), JSON.stringify(draft));
+    return true;
+  } catch (error) {
+    console.warn("로컬 임시 저장 실패:", error);
+    return false;
+  }
+}
 function scheduleNewsDraftSave() {
   clearTimeout(newsDraftTimer);
   setNewsSaveState("● 자동 저장 준비 중…", "pending");
   newsDraftTimer = setTimeout(() => {
-    try {
-      const draft = { version: 1, savedAt: new Date().toISOString(), data: readNewsForm() };
-      localStorage.setItem(getNewsDraftKey(state.row?.news_number), JSON.stringify(draft));
-      setNewsSaveState("● 이 기기에 임시 저장됨", "local");
-    } catch (error) {
-      console.warn("로컬 임시 저장 실패:", error);
-      setNewsSaveState("● 자동 저장을 사용할 수 없음", "error");
-    }
+    if (persistNewsDraftNow()) setNewsSaveState("● 이 기기에 임시 저장됨", "local");
+    else setNewsSaveState("● 자동 저장을 사용할 수 없음", "error");
   }, 500);
 }
 
@@ -1030,6 +1043,10 @@ function setupNewsEditor() {
   inspectNewsDraft();
   updateNewsStats();
   toggleNewsQuizFields();
+  if (!window.__doriNewsDraftPageGuard) {
+    window.__doriNewsDraftPageGuard = true;
+    window.addEventListener("pagehide", persistNewsDraftNow);
+  }
 
   form.addEventListener("input", event => {
     if (event.target?.id === "newsText") {
@@ -1093,7 +1110,7 @@ function setupNewsEditor() {
     });
   });
 
-  document.addEventListener("keydown", event => {
+  form.addEventListener("keydown", event => {
     const modifier = event.ctrlKey || event.metaKey;
     if (modifier && event.key.toLowerCase() === "s" && $("#issueForm")) {
       event.preventDefault();
@@ -1178,7 +1195,7 @@ function renderEditor() {
 
         <!-- 신문 -->
 
-        <section class="edit-card full">
+        <section class="edit-card full news-writing-card">
 
           <div class="edit-card-head">
 
@@ -1478,6 +1495,7 @@ function renderEditor() {
 async function saveIssue(e) {
 
   e.preventDefault();
+  clearTimeout(newsDraftTimer);
 
 
   const btn = $("#saveIssue");
@@ -1763,6 +1781,7 @@ async function saveIssue(e) {
 
     btn.textContent =
       "✓ 저장하기";
+    scheduleNewsDraftSave();
 
   }
 
