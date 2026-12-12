@@ -118,7 +118,9 @@ async function libraryBooks(){
     $("#libExport").onclick=exportBook;$("#libImport").onclick=()=>$("#libFile").click();$("#libFile").onchange=e=>{importBook(e.target.files?.[0]);e.target.value=""};
     $("#libSave").onclick=()=>saveBook(null,false);$("#libStay").onclick=()=>saveBook(null,true);$("#libPublish").onclick=()=>saveBook(true,false);
     $("#libBack").onclick=leaveEditor;$("#libCancel").onclick=leaveEditor;if(existing)$("#libReload").onclick=()=>loadVersions(book.book_id);
-    document.addEventListener("keydown",shortcut);updateStats();
+    if(window.__doriLibraryShortcut)document.removeEventListener("keydown",window.__doriLibraryShortcut);
+    window.__doriLibraryShortcut=shortcut;
+    document.addEventListener("keydown",window.__doriLibraryShortcut);updateStats();
   }
   function leaveEditor(){if(dirty&&!confirm("임시 저장본을 보관하고 목록으로 돌아갈까요?"))return;clearTimeout(timer);listPage()}
   function preview(){
