@@ -1425,6 +1425,11 @@ function renderEditor() {
         </section>
       </div>
 
+      <section class="news-revisions-panel" id="newsRevisionPanel" hidden>
+        <div class="news-revisions-head"><div><b>🕘 원고 버전 기록</b><small>서버에 저장된 이전 원고를 선택해 복구할 수 있습니다.</small></div><button type="button" class="secondary" id="newsRevisionRefresh">↻ 새로고침</button></div>
+        <div id="newsRevisionList" class="news-revision-list">버전 기록을 불러오는 중…</div>
+      </section>
+
       <div class="editor-actions sticky-actions">
 
         <button
@@ -1484,7 +1489,40 @@ function renderEditor() {
   };
 
   setupNewsEditor();
+  if (!state.isNew) {
+    $("#newsRevisionPanel").hidden = false;
+    $("#newsRevisionRefresh").onclick = () => loadNewsRevisions(Number(state.row.news_number));
+    loadNewsRevisions(Number(state.row.news_number));
+  }
 
+}
+
+
+async function loadNewsRevisions(issueNumber) {
+  const list = $("#newsRevisionList");
+  if (!list) return;
+  list.textContent = "이전 원고를 불러오는 중…";
+  const { data, error } = await sb.from("dori_news_issue_revisions")
+    .select("id,revision_no,snapshot,created_at")
+    .eq("news_number", Number(issueNumber))
+    .order("revision_no", { ascending: false })
+    .limit(20);
+  if (error) { list.textContent = "버전 기록을 불러오지 못했습니다: " + error.message; return; }
+  if (!data?.length) { list.textContent = "아직 이전 버전이 없습니다. 다음 저장부터 자동으로 보관됩니다."; return; }
+  list.innerHTML = data.map(revision =>
+    '<article class="news-revision-row"><div><b>버전 ' + revision.revision_no + '</b><small>' + esc(new Date(revision.created_at).toLocaleString("ko-KR")) + '</small></div><button type="button" class="secondary" data-news-revision="' + revision.id + '">이 버전 불러오기</button></article>'
+  ).join("");
+  list.querySelectorAll("[data-news-revision]").forEach(button => {
+    button.onclick = () => {
+      const revision = data.find(item => String(item.id) === button.dataset.newsRevision);
+      if (!revision?.snapshot) return;
+      if (!confirm("버전 " + revision.revision_no + "의 원고를 편집기에 불러올까요? 현재 입력한 내용은 교체됩니다. 실제 반영은 저장을 눌러야 합니다.")) return;
+      applyNewsForm({ ...revision.snapshot, question_type: dbQuestionTypeToUi(revision.snapshot.question_type) });
+      scheduleNewsDraftSave();
+      setNewsSaveState("● 이전 버전을 불러옴 · 저장 필요", "pending");
+      toast("이전 버전을 불러왔습니다. 저장하면 현재 원고에 반영됩니다.");
+    };
+  });
 }
 
 
@@ -1677,6 +1715,33 @@ async function saveIssue(e) {
         ? null
         : Number(state.row.news_number);
 
+    // Back up the existing manuscript before allowing the database row to be overwritten.
+    if (oldNumber !== null) {
+      const { data: latestRevision, error: revisionReadError } = await sb
+        .from("dori_news_issue_revisions")
+        .select("revision_no")
+        .eq("news_number", oldNumber)
+        .order("revision_no", { ascending: false })
+        .limit(1);
+      if (revisionReadError) throw revisionReadError;
+
+      const revisionNo = Number(latestRevision?.[0]?.revision_no || 0) + 1;
+      const snapshot = {
+        ...state.row,
+        question_type: dbQuestionTypeToUi(state.row.question_type)
+      };
+      const { error: revisionWriteError } = await sb
+        .from("dori_news_issue_revisions")
+        .insert({
+          news_number: oldNumber,
+          revision_no: revisionNo,
+          snapshot,
+          created_by: state.user.id
+        });
+      if (revisionWriteError) {
+        throw new Error("이전 원고를 안전하게 백업하지 못해 저장을 중단했습니다: " + revisionWriteError.message);
+      }
+    }
 
     const { error } =
       await sb.rpc(
