@@ -1132,7 +1132,7 @@ function analyzeNewsProofread(text) {
     ["금새", "금세", "'금세'가 올바른 표기예요."],
     ["어의없", "어이없", "'어이없다'가 올바른 표기예요."],
     ["희안", "희한", "'희한하다'가 올바른 표기예요."],
-    ["설겆", "설거", "'설거지'가 올바른 표기예요."]
+    ["설겆이", "설거지", "'설거지'가 올바른 표기예요."]
   ];
   koreanSpelling.forEach(rule => {
     addNewsProofreadMatches(issues, text, new RegExp(rule[0], "g"), "spelling", rule[2], rule[1], "자주 혼동하는 맞춤법 표현입니다.");
