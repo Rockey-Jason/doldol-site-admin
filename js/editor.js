@@ -1035,6 +1035,300 @@ function importNewsText(file) {
   reader.readAsText(file, "UTF-8");
 }
 
+
+/* =========================================================
+   돌이신문 한글·영문 문장 검사
+   - 입력/붙여넣기 시 자동 검사
+   - 검사 항목은 밑줄 및 수정 제안으로 표시
+   - 원문은 사용자가 적용 버튼을 누르기 전까지 변경하지 않음
+========================================================= */
+let newsProofreadTimer = null;
+let newsProofreadIssues = [];
+let newsProofreadMarksEnabled = true;
+
+function addNewsProofreadIssue(list, text, start, end, category, message, suggestion, reason) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > text.length) return;
+  const original = text.slice(start, end);
+  if (!original.trim()) return;
+  list.push({ start, end, category, message, suggestion: suggestion || "", reason: reason || "", original });
+}
+
+function addNewsProofreadMatches(list, text, regex, category, message, suggestionFactory, reason) {
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    const replacement = typeof suggestionFactory === "function"
+      ? suggestionFactory(match[0], match)
+      : suggestionFactory;
+    addNewsProofreadIssue(list, text, match.index, match.index + match[0].length, category, message, replacement, reason);
+    if (match[0].length === 0) regex.lastIndex++;
+  }
+}
+
+function preserveEnglishCase(original, replacement) {
+  if (original.toUpperCase() === original) return replacement.toUpperCase();
+  if (original.charAt(0).toUpperCase() === original.charAt(0)) {
+    return replacement.charAt(0).toUpperCase() + replacement.slice(1);
+  }
+  return replacement;
+}
+
+function analyzeNewsProofread(text) {
+  const issues = [];
+  if (!text) return issues;
+
+  addNewsProofreadMatches(
+    issues, text,
+    /(할|될|볼|갈|올|줄|알|쓸|읽을|먹을|마실|만들|사용할|공부할|확인할|참여할|진행할|준비할|작성할|실행할|저장할|보낼|받을)수(있|없)(다|습니다|어요|어|는|고|었다|을|지)?/g,
+    "spacing", "'수'는 앞말과 띄어 써야 할 수 있어요.",
+    match => match.replace(/(할|될|볼|갈|올|줄|알|쓸|읽을|먹을|마실|만들|사용할|공부할|확인할|참여할|진행할|준비할|작성할|실행할|저장할|보낼|받을)수(있|없)/, "$1 수$2"),
+    "의존 명사 '수'는 앞말과 띄어 씁니다."
+  );
+  addNewsProofreadMatches(
+    issues, text,
+    /(할|될|볼|갈|올|줄|알|쓸|읽을|먹을|마실|했을|됐을|있을|없을|하는|되는|된|그럴|이럴|저럴)때/g,
+    "spacing", "'때' 앞을 띄어 써야 할 수 있어요.",
+    match => match.replace(/때$/, " 때"),
+    "의존 명사 '때'는 앞말과 띄어 씁니다."
+  );
+  addNewsProofreadMatches(
+    issues, text, /것같(?=다|아|은|지|고|습니다|어요|네요|지만|아서|으면|을|은|)/g,
+    "spacing", "'것'과 '같다'는 띄어 쓰는 것이 자연스러워요.",
+    "것 같",
+    "의존 명사 '것'은 뒤의 말과 띄어 씁니다."
+  );
+  addNewsProofreadMatches(
+    issues, text, /뿐만아니라/g,
+    "spacing", "관용 표현은 '뿐만 아니라'로 띄어 써요.",
+    "뿐만 아니라",
+    "각 단어를 띄어 씁니다."
+  );
+  addNewsProofreadMatches(
+    issues, text, /[ \t]{2,}/g,
+    "spacing", "연속된 공백이 있어요.", " ",
+    "일반적인 문장에서는 불필요한 연속 공백을 한 칸으로 정리합니다."
+  );
+  addNewsProofreadMatches(
+    issues, text, /[ \t]+([,.!?])/g,
+    "spacing", "문장부호 앞의 공백을 확인해 주세요.",
+    match => match.trimStart(),
+    "마침표와 쉼표 등은 앞말에 붙여 씁니다."
+  );
+  addNewsProofreadMatches(
+    issues, text, /([.!?])(?=[가-힣A-Za-z])/g,
+    "spacing", "문장부호 뒤에 띄어쓰기가 필요할 수 있어요.",
+    match => match + " ",
+    "문장부호 뒤에는 보통 한 칸 띄어 씁니다."
+  );
+
+  const koreanSpelling = [
+    ["됬", "됐", "'됐'이 올바른 표기예요."],
+    ["되서", "돼서", "문맥상 연결 표현은 보통 '돼서'로 씁니다."],
+    ["어떻해", "어떻게", "'어떻게'가 올바른 표기예요."],
+    ["몇일", "며칠", "'며칠'이 올바른 표기예요."],
+    ["왠만", "웬만", "'웬만하다'가 올바른 표기예요."],
+    ["웬지", "왠지", "'왠지'는 '왜인지'가 줄어든 말이에요."],
+    ["할께", "할게", "약속이나 의지를 나타낼 때는 '할게'로 씁니다."],
+    ["뵈요", "봬요", "'봬요'가 올바른 표기예요."],
+    ["금새", "금세", "'금세'가 올바른 표기예요."],
+    ["어의없", "어이없", "'어이없다'가 올바른 표기예요."],
+    ["희안", "희한", "'희한하다'가 올바른 표기예요."],
+    ["설겆", "설거", "'설거지'가 올바른 표기예요."]
+  ];
+  koreanSpelling.forEach(rule => {
+    addNewsProofreadMatches(issues, text, new RegExp(rule[0], "g"), "spelling", rule[2], rule[1], "자주 혼동하는 맞춤법 표현입니다.");
+  });
+
+  const englishSpelling = [
+    ["teh", "the"], ["recieve", "receive"], ["becuase", "because"],
+    ["definately", "definitely"], ["seperate", "separate"],
+    ["occured", "occurred"], ["enviroment", "environment"],
+    ["begining", "beginning"], ["adress", "address"],
+    ["dont", "don't"], ["cant", "can't"], ["wont", "won't"],
+    ["isnt", "isn't"], ["arent", "aren't"], ["doesnt", "doesn't"],
+    ["didnt", "didn't"], ["couldnt", "couldn't"], ["shouldnt", "shouldn't"]
+  ];
+  englishSpelling.forEach(rule => {
+    addNewsProofreadMatches(
+      issues, text, new RegExp("\\b" + rule[0] + "\\b", "gi"), "spelling",
+      "영문 철자를 확인해 주세요.",
+      match => preserveEnglishCase(match, rule[1]),
+      "자주 혼동하는 영문 철자 또는 축약형입니다."
+    );
+  });
+
+  addNewsProofreadMatches(
+    issues, text, /([가-힣]{2,})\s+\1/g,
+    "style", "같은 단어가 연속해서 반복되었는지 확인해 주세요.",
+    match => match.match(/^([가-힣]{2,})/)[1],
+    "의도적인 반복이 아니라면 한 번만 남기는 편이 자연스럽습니다."
+  );
+
+  const sentencePattern = /[^.!?\n]+(?:[.!?]+|$)/g;
+  let sentenceMatch;
+  while ((sentenceMatch = sentencePattern.exec(text)) !== null) {
+    const whole = sentenceMatch[0];
+    const sentence = whole.trim();
+    if (!sentence) continue;
+    const leading = whole.indexOf(sentence);
+    const start = sentenceMatch.index + leading;
+    const conjunctions = sentence.match(/그리고|또한|하지만|그래서|그러나|따라서/g) || [];
+    if (sentence.length >= 110 && conjunctions.length >= 2) {
+      addNewsProofreadIssue(
+        issues, text, start, start + sentence.length, "style",
+        "문장이 길고 연결 표현이 여러 번 나와요. 두 문장으로 나누면 더 읽기 쉬울 수 있어요.",
+        "",
+        "긴 문장에서는 핵심 내용을 나누어 전달하면 독자가 이해하기 쉽습니다."
+      );
+    } else if (conjunctions.length >= 3) {
+      addNewsProofreadIssue(
+        issues, text, start, start + sentence.length, "style",
+        "연결 표현이 반복돼요. 문장 구조를 간단히 다듬어 보세요.",
+        "",
+        "같은 접속 표현이 반복되면 문장 흐름이 단조로워질 수 있습니다."
+      );
+    }
+  }
+
+  const priority = { spelling: 3, spacing: 2, style: 1 };
+  issues.sort((a, b) => a.start - b.start || (priority[b.category] - priority[a.category]) || (b.end - b.start) - (a.end - a.start));
+  const filtered = [];
+  issues.forEach(issue => {
+    const previous = filtered[filtered.length - 1];
+    if (previous && issue.start < previous.end) {
+      if (issue.start === previous.start && issue.end === previous.end && issue.category === previous.category) return;
+      return;
+    }
+    filtered.push(issue);
+  });
+  return filtered;
+}
+
+function renderNewsProofreadLayer() {
+  const textarea = $("#newsText");
+  const layer = $("#newsProofreadLayer");
+  if (!textarea || !layer) return;
+  const text = textarea.value || "";
+  if (!newsProofreadMarksEnabled || !newsProofreadIssues.length) {
+    layer.textContent = text || " ";
+  } else {
+    let cursor = 0;
+    let html = "";
+    newsProofreadIssues.forEach((issue, index) => {
+      if (issue.start < cursor) return;
+      html += esc(text.slice(cursor, issue.start));
+      html += '<span class="proofread-mark proofread-' + issue.category + '" data-proofread-index="' + index + '">' +
+        esc(text.slice(issue.start, issue.end)) + '</span>';
+      cursor = issue.end;
+    });
+    html += esc(text.slice(cursor));
+    if (text.endsWith("\n")) html += "&#8203;";
+    layer.innerHTML = html || " ";
+  }
+  layer.scrollTop = textarea.scrollTop;
+  layer.scrollLeft = textarea.scrollLeft;
+}
+
+function renderNewsProofreadResults() {
+  const results = $("#newsProofreadResults");
+  const status = $("#newsProofreadStatus");
+  if (!results) return;
+  const counts = newsProofreadIssues.reduce((acc, issue) => {
+    acc[issue.category] = (acc[issue.category] || 0) + 1;
+    return acc;
+  }, {});
+  const total = newsProofreadIssues.length;
+  if (status) {
+    status.textContent = total
+      ? "검사 완료 · " + total + "곳을 확인해 주세요."
+      : "검사 완료 · 눈에 띄는 규칙 오류가 없습니다.";
+  }
+  if (!total) {
+    results.innerHTML = '<p class="proofread-empty">검사 결과가 없습니다. 자동 검사는 자주 발생하는 규칙을 중심으로 확인합니다.</p>';
+    return;
+  }
+  const summary = [];
+  if (counts.spacing) summary.push("띄어쓰기 " + counts.spacing);
+  if (counts.spelling) summary.push("맞춤법·영문 " + counts.spelling);
+  if (counts.style) summary.push("문장 다듬기 " + counts.style);
+  results.innerHTML = '<div class="proofread-counts">' + summary.map(esc).join(" <span>·</span> ") + '</div>' +
+    newsProofreadIssues.map((issue, index) => {
+      const categoryLabel = issue.category === "spacing" ? "띄어쓰기" : issue.category === "spelling" ? "맞춤법·철자" : "문장 다듬기";
+      const actionLabel = issue.suggestion ? "제안 적용" : "위치 보기";
+      const suggestion = issue.suggestion
+        ? '<div class="proofread-suggestion"><span>제안</span><b>' + esc(issue.suggestion) + '</b></div>'
+        : "";
+      return '<article class="proofread-issue proofread-issue-' + issue.category + '">' +
+        '<div class="proofread-issue-meta"><span>' + categoryLabel + '</span><small>' + (index + 1) + ' / ' + total + '</small></div>' +
+        '<p class="proofread-original">“' + esc(issue.original) + '”</p>' +
+        '<p class="proofread-message">' + esc(issue.message) + '</p>' +
+        suggestion +
+        '<small class="proofread-reason">' + esc(issue.reason) + '</small>' +
+        '<button type="button" class="secondary proofread-action" data-proofread-action="' + index + '">' + actionLabel + '</button>' +
+      '</article>';
+    }).join("");
+}
+
+function runNewsProofread() {
+  const textarea = $("#newsText");
+  if (!textarea) return;
+  newsProofreadIssues = analyzeNewsProofread(textarea.value || "");
+  renderNewsProofreadLayer();
+  renderNewsProofreadResults();
+}
+
+function scheduleNewsProofread() {
+  clearTimeout(newsProofreadTimer);
+  newsProofreadTimer = setTimeout(runNewsProofread, 220);
+}
+
+function setupNewsProofreader() {
+  const textarea = $("#newsText");
+  const layer = $("#newsProofreadLayer");
+  const results = $("#newsProofreadResults");
+  const toggle = $("#newsProofreadToggle");
+  const run = $("#newsProofreadRun");
+  if (!textarea || !layer || !results || !toggle || !run) return;
+
+  const syncScroll = () => {
+    layer.scrollTop = textarea.scrollTop;
+    layer.scrollLeft = textarea.scrollLeft;
+  };
+  textarea.addEventListener("scroll", syncScroll, { passive: true });
+  run.onclick = runNewsProofread;
+  toggle.onclick = () => {
+    newsProofreadMarksEnabled = !newsProofreadMarksEnabled;
+    toggle.textContent = newsProofreadMarksEnabled ? "밑줄 숨기기" : "밑줄 표시";
+    toggle.setAttribute("aria-pressed", String(newsProofreadMarksEnabled));
+    renderNewsProofreadLayer();
+  };
+  results.addEventListener("click", event => {
+    const button = event.target.closest("[data-proofread-action]");
+    if (!button) return;
+    const index = Number(button.dataset.proofreadAction);
+    const issue = newsProofreadIssues[index];
+    if (!issue) return;
+    textarea.focus();
+    const current = textarea.value.slice(issue.start, issue.end);
+    if (issue.suggestion) {
+      if (current !== issue.original) {
+        runNewsProofread();
+        toast("원고가 변경되어 검사를 다시 실행했어요. 다시 선택해 주세요.", false);
+        return;
+      }
+      textarea.setRangeText(issue.suggestion, issue.start, issue.end, "end");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      toast("수정 제안을 적용했습니다. 원고를 확인해 주세요.");
+    } else {
+      textarea.setSelectionRange(issue.start, issue.end);
+      const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 24;
+      const line = textarea.value.slice(0, issue.start).split("\n").length - 1;
+      textarea.scrollTop = Math.max(0, line * lineHeight - textarea.clientHeight / 3);
+      syncScroll();
+    }
+  });
+  runNewsProofread();
+}
+
 function setupNewsEditor() {
   const textarea = $("#newsText");
   const form = $("#issueForm");
@@ -1043,6 +1337,7 @@ function setupNewsEditor() {
   inspectNewsDraft();
   updateNewsStats();
   toggleNewsQuizFields();
+  setupNewsProofreader();
   if (!window.__doriNewsDraftPageGuard) {
     window.__doriNewsDraftPageGuard = true;
     window.addEventListener("pagehide", persistNewsDraftNow);
@@ -1053,6 +1348,7 @@ function setupNewsEditor() {
       event.target.style.height = "auto";
       event.target.style.height = Math.max(360, event.target.scrollHeight) + "px";
       updateNewsStats();
+      scheduleNewsProofread();
     }
     scheduleNewsDraftSave();
   });
@@ -1239,6 +1535,27 @@ function renderEditor() {
               <button type="button" data-news-insert="separator">구분선</button>
               <button type="button" data-news-insert="bullet">글머리표</button>
             </div>
+            <section class="news-proofread" aria-label="한글 및 영문 문장 검사">
+              <div class="news-proofread-head">
+                <div class="news-proofread-title">
+                  <strong>✍️ 한글·영문 문장 검사</strong>
+                  <small id="newsProofreadStatus" aria-live="polite">작성 중인 내용을 자동으로 확인합니다.</small>
+                </div>
+                <div class="news-proofread-actions">
+                  <button type="button" class="secondary" id="newsProofreadRun">전체 검사</button>
+                  <button type="button" class="secondary" id="newsProofreadToggle" aria-pressed="true">밑줄 숨기기</button>
+                </div>
+              </div>
+              <div class="news-proofread-legend">
+                <span class="proofread-legend-spacing">띄어쓰기</span>
+                <span class="proofread-legend-spelling">맞춤법·영문 철자</span>
+                <span class="proofread-legend-style">문장 다듬기</span>
+              </div>
+              <div class="news-proofread-results" id="newsProofreadResults" aria-live="polite">
+                <p class="proofread-empty">신문 내용을 입력하면 검사 결과가 여기에 표시됩니다.</p>
+              </div>
+              <p class="news-proofread-note" id="newsProofreadNote">자동 검사는 자주 발생하는 오류와 문장 흐름을 찾아주는 보조 도구입니다. 문맥에 따라 맞는 표현도 표시될 수 있으니 최종 문장은 직접 확인해 주세요.</p>
+            </section>
             <div class="news-live-stats" aria-live="polite">
               <span>공백 포함 <b id="newsCharCount">0</b>자</span>
               <span>공백 제외 <b id="newsNoSpaceCount">0</b>자</span>
@@ -1276,16 +1593,20 @@ function renderEditor() {
           </label>
 
 
-          <label>
+          <label class="news-text-label">
 
             신문 내용
 
-            <textarea
-              id="newsText"
-              rows="18"
-              spellcheck="true"
-              placeholder="돌이신문 내용을 입력하세요. 문단을 나누어 작성하면 읽기 편해요."
-            >${esc(r.rockey_news)}</textarea>
+            <div class="news-proofread-editor" id="newsProofreadEditor">
+              <div class="news-proofread-layer" id="newsProofreadLayer" aria-hidden="true"></div>
+              <textarea
+                id="newsText"
+                rows="18"
+                spellcheck="false"
+                placeholder="돌이신문 내용을 입력하세요. 문단을 나누어 작성하면 읽기 편해요."
+                aria-describedby="newsProofreadStatus newsProofreadNote"
+              >${esc(r.rockey_news)}</textarea>
+            </div>
 
           </label>
 
